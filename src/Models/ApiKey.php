@@ -20,6 +20,43 @@ class ApiKey extends Model
     {
         return $this->hasMany(ApiKeyLog::class);
     }
+    /**
+     * Cek apakah IP diizinkan oleh whitelist key ini.
+     * Kosong = semua IP diizinkan. Support exact, wildcard (192.168.*) dan CIDR IPv4 (10.0.0.0/8).
+     */
+    public function allowsIp(?string $ip): bool
+    {
+        if (empty($this->allowed_ips) || !$ip) {
+            return true;
+        }
+
+        foreach ($this->allowed_ips as $rule) {
+            if (str_contains($rule, '/')) {
+                if (static::ipInCidr($ip, $rule)) {
+                    return true;
+                }
+            } elseif (fnmatch($rule, $ip)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static function ipInCidr(string $ip, string $cidr): bool
+    {
+        [$subnet, $bits] = explode('/', $cidr, 2);
+        $ipLong = ip2long($ip);
+        $subnetLong = ip2long($subnet);
+        if ($ipLong === false || $subnetLong === false || !is_numeric($bits)) {
+            return false;
+        }
+        $bits = (int) $bits;
+        $mask = $bits === 0 ? 0 : (-1 << (32 - $bits));
+
+        return ($ipLong & $mask) === ($subnetLong & $mask);
+    }
+
     protected static function boot()
     {
         parent::boot();
