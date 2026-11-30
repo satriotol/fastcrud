@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Satriotol\Fastcrud\Models\ApiKey;
+use Satriotol\Fastcrud\Models\ApiKeyLog;
 
 class ApiKeyController extends Controller
 {
@@ -21,9 +22,109 @@ class ApiKeyController extends Controller
 
     public function index(Request $request)
     {
-        $api_keys = ApiKey::latest()->paginate();
-        $request->flash();
-        return view('fastcrud::api_key.index', compact('api_keys'));
+        $f = [
+            'q'           => trim((string) $request->input('q', '')),
+            'status'      => (string) $request->input('status', ''),
+            'usage'       => (string) $request->input('usage', ''),
+            'platform'    => (string) $request->input('platform', ''),
+            'restriction' => (string) $request->input('restriction', ''),
+            'sort'        => (string) $request->input('sort', 'latest'),
+        ];
+        $perPage = in_array((int) $request->input('per_page'), [10, 25, 50, 100], true) ? (int) $request->input('per_page') : 25;
+        $since24h = now()->subDay();
+        $platformFields = ['web' => 'allow_web', 'mobile' => 'allow_mobile', 'flutter' => 'allow_flutter', 'desktop' => 'allow_desktop', 'backend' => 'allow_backend', 'localhost' => 'allow_localhost'];
+
+        $query = ApiKey::query()
+            ->withCount([
+                'logs',
+                'logs as logs_24h'    => fn ($q) => $q->where('created_at', '>=', $since24h),
+                'logs as errors_24h'  => fn ($q) => $q->where('created_at', '>=', $since24h)->where('status_code', '>=', 400),
+                'logs as blocked_24h' => fn ($q) => $q->where('created_at', '>=', $since24h)->where('status_code', 403),
+            ])
+            ->addSelect(['ips_24h' => ApiKeyLog::selectRaw('count(distinct ip_address)')
+                ->whereColumn('api_key_logs.api_key_id', 'api_keys.id')
+                ->where('created_at', '>=', $since24h)]);
+
+        if ($f['q'] !== '') {
+            $like = '%' . $this->escapeLike($f['q']) . '%';
+            $query->where(fn ($q) => $q->where('note', 'like', $like)
+                ->orWhere('uuid', 'like', $like)
+                ->orWhere('key', 'like', $this->escapeLike($f['q']) . '%'));
+        }
+
+        match ($f['status']) {
+            'active'   => $query->where('is_active', true),
+            'inactive' => $query->where('is_active', false),
+            default    => null,
+        };
+
+        match ($f['usage']) {
+            'never'  => $query->whereNull('last_used_at'),
+            'recent' => $query->where('last_used_at', '>=', $since24h),
+            'idle'   => $query->whereNotNull('last_used_at')->where('last_used_at', '<', now()->subDays(30)),
+            default  => null,
+        };
+
+        if (isset($platformFields[$f['platform']])) {
+            $query->where($platformFields[$f['platform']], true);
+        } elseif ($f['platform'] === 'unrestricted') {
+            foreach (['allow_web', 'allow_mobile', 'allow_flutter', 'allow_desktop', 'allow_backend'] as $col) {
+                $query->where($col, false);
+            }
+        }
+
+        // Kolom json di PostgreSQL tidak punya operator '=', jadi bandingkan sebagai teks
+        $hasJson = fn ($col) => fn ($q) => $q->whereRaw("coalesce({$this->jsonAsText($col)}, '') not in ('', '[]', 'null')");
+        $noJson = fn ($col) => fn ($q) => $q->whereRaw("coalesce({$this->jsonAsText($col)}, '') in ('', '[]', 'null')");
+        match ($f['restriction']) {
+            'ip'    => $query->where($hasJson('allowed_ips')),
+            'route' => $query->where($hasJson('allowed_routes')),
+            'none'  => $query->where($noJson('allowed_ips'))->where($noJson('allowed_routes'))
+                ->where(fn ($q) => $q->where('allow_web', false)->where('allow_mobile', false)->where('allow_flutter', false)
+                    ->where('allow_desktop', false)->where('allow_backend', false)),
+            default => null,
+        };
+
+        match ($f['sort']) {
+            'last_used' => $query->orderByRaw('last_used_at is null')->orderByDesc('last_used_at'),
+            'traffic'   => $query->orderByDesc('logs_24h'),
+            'errors'    => $query->orderByDesc('errors_24h'),
+            'note'      => $query->orderBy('note'),
+            default     => $query->latest(),
+        };
+        $query->orderByDesc('id');
+
+        $api_keys = $query->paginate($perPage)->withQueryString();
+
+        // Sparkline 7 hari terakhir hanya untuk key di halaman ini
+        $days = collect(range(6, 0))->map(fn ($d) => now()->subDays($d)->toDateString());
+        $sparkRaw = ApiKeyLog::whereIn('api_key_id', $api_keys->pluck('id'))
+            ->where('created_at', '>=', now()->subDays(6)->startOfDay())
+            ->selectRaw('api_key_id, DATE(created_at) as day, count(*) as hits')
+            ->groupBy('api_key_id', DB::raw('DATE(created_at)'))
+            ->get()->groupBy('api_key_id');
+        $sparklines = $api_keys->mapWithKeys(fn ($k) => [$k->id => $days->mapWithKeys(fn ($day) => [
+            $day => (int) optional(($sparkRaw[$k->id] ?? collect())->first(fn ($r) => substr((string) $r->day, 0, 10) === $day))->hits,
+        ])]);
+
+        $logs24 = ApiKeyLog::where('created_at', '>=', $since24h);
+        $summary = [
+            'total'       => ApiKey::count(),
+            'active'      => ApiKey::where('is_active', true)->count(),
+            'inactive'    => ApiKey::where('is_active', false)->count(),
+            'never'       => ApiKey::whereNull('last_used_at')->count(),
+            'idle'        => ApiKey::whereNotNull('last_used_at')->where('last_used_at', '<', now()->subDays(30))->count(),
+            'recent'      => ApiKey::where('last_used_at', '>=', $since24h)->count(),
+            'requests_24h'=> (clone $logs24)->count(),
+            'errors_24h'  => (clone $logs24)->where('status_code', '>=', 400)->count(),
+            'blocked_24h' => (clone $logs24)->where('status_code', 403)->count(),
+            'ips_24h'     => (clone $logs24)->distinct()->count('ip_address'),
+        ];
+        $summary['error_rate_24h'] = $summary['requests_24h'] > 0 ? round($summary['errors_24h'] / $summary['requests_24h'] * 100, 1) : 0.0;
+        $busiest = (clone $logs24)->selectRaw('api_key_id, count(*) as hits')->groupBy('api_key_id')->orderByDesc('hits')->first();
+        $summary['busiest'] = $busiest ? ['key' => ApiKey::find($busiest->api_key_id), 'hits' => (int) $busiest->hits] : null;
+
+        return view('fastcrud::api_key.index', compact('api_keys', 'f', 'perPage', 'summary', 'sparklines'));
     }
 
     public function create()
@@ -298,6 +399,15 @@ class ApiKeyController extends Controller
     protected function escapeLike(string $value): string
     {
         return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+    }
+
+    protected function jsonAsText(string $column): string
+    {
+        return match (DB::connection()->getDriverName()) {
+            'mysql', 'mariadb' => "CAST({$column} AS CHAR)",
+            'sqlsrv' => "CAST({$column} AS NVARCHAR(MAX))",
+            default => "CAST({$column} AS TEXT)",
+        };
     }
 
     protected function hourExpression(): string
