@@ -12,14 +12,23 @@ class ApiKey extends Model
 
     protected $table = 'api_keys';
 
-    protected $fillable = ["key", "is_active", "last_used_at", "note", "allow_web", "allow_mobile", "allow_flutter", "allow_desktop", "allow_backend", "allow_localhost", "allowed_routes", "allowed_ips"];
+    protected $fillable = ["key", "is_active", "last_used_at", "note", "rate_limit_per_minute", "allow_web", "allow_mobile", "allow_flutter", "allow_desktop", "allow_backend", "allow_localhost", "allowed_routes", "allowed_ips"];
 
-    protected $casts = ['allowed_routes' => 'array', 'allowed_ips' => 'array', 'last_used_at' => 'datetime'];
+    protected $casts = ['allowed_routes' => 'array', 'allowed_ips' => 'array', 'last_used_at' => 'datetime', 'rate_limit_per_minute' => 'integer'];
 
     public function logs()
     {
         return $this->hasMany(ApiKeyLog::class);
     }
+
+    /**
+     * Bucket counter rate limit, ganti tiap pergantian menit (fixed window).
+     */
+    public function rateLimitKey(): string
+    {
+        return 'api-key:rate:' . $this->id . ':' . now()->format('YmdHi');
+    }
+
     /**
      * Cek apakah IP diizinkan oleh whitelist key ini.
      * Kosong = semua IP diizinkan. Support exact, wildcard (192.168.*) dan CIDR IPv4 (10.0.0.0/8).

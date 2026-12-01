@@ -5,6 +5,7 @@ namespace Satriotol\Fastcrud\Middleware;
 use App\Http\Controllers\Api\ResponseFormatter;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Satriotol\Fastcrud\Models\ApiKey;
 use Satriotol\Fastcrud\Models\ApiKeyLog;
 
@@ -49,6 +50,24 @@ class ApiKeyMiddleware
             }
         }
 
+        $limit = (int) $apiKeyRecord->rate_limit_per_minute;
+        if ($limit > 0) {
+            $rateLimitKey = $apiKeyRecord->rateLimitKey();
+            $remaining = max(0, $limit - RateLimiter::attempts($rateLimitKey));
+
+            if (RateLimiter::tooManyAttempts($rateLimitKey, $limit)) {
+                $this->log($apiKeyRecord, $request, $clientType, 429);
+                return ResponseFormatter::error('Batas request API key tercapai', 'Too Many Requests', 429)
+                    ->header('Retry-After', RateLimiter::availableIn($rateLimitKey))
+                    ->header('X-RateLimit-Limit', $limit)
+                    ->header('X-RateLimit-Remaining', 0);
+            }
+
+            RateLimiter::hit($rateLimitKey, 60 - now()->second);
+            $request->attributes->set('api_key_rate_limit', $limit);
+            $request->attributes->set('api_key_rate_remaining', max(0, $remaining - 1));
+        }
+
         // Update last_used_at
         $apiKeyRecord->last_used_at = now();
         $apiKeyRecord->save();
@@ -56,6 +75,11 @@ class ApiKeyMiddleware
         $response = $next($request);
 
         $this->log($apiKeyRecord, $request, $clientType, $response->getStatusCode());
+
+        if ($request->attributes->has('api_key_rate_limit')) {
+            $response->headers->set('X-RateLimit-Limit', $request->attributes->get('api_key_rate_limit'));
+            $response->headers->set('X-RateLimit-Remaining', $request->attributes->get('api_key_rate_remaining'));
+        }
 
         // Auto-prune: cek tiap ~100 request, hapus terlama jika >= 1jt
         if (rand(1, 100) === 1) {

@@ -137,6 +137,7 @@ class ApiKeyController extends Controller
         $key = bin2hex(random_bytes(32));
         $data = $request->validate([
             'note' => 'nullable',
+            'rate_limit_per_minute' => 'nullable|integer|min:0|max:1000000',
             'allow_web' => 'boolean',
             'allow_mobile' => 'boolean',
             'allow_flutter' => 'boolean',
@@ -158,11 +159,10 @@ class ApiKeyController extends Controller
         $ips = array_filter(array_map('trim', preg_split('/[\r\n,]+/', $request->input('allowed_ips_text', ''))));
         $data['allowed_ips'] = count($ips) ? array_values($ips) : null;
         unset($data['allowed_ips_text']);
-
         $data['key'] = $key;
         $data['is_active'] = true;
         $data['note'] = $request->note ?? '';
-
+        $data['rate_limit_per_minute'] = $request->filled('rate_limit_per_minute') ? (int) $request->input('rate_limit_per_minute') : null;
         ApiKey::create($data);
         return redirect(route('api_key.index'))->with('success', 'ApiKey Berhasil Tersimpan');
     }
@@ -179,6 +179,7 @@ class ApiKeyController extends Controller
         $data = $request->validate([
             'last_used_at' => 'nullable',
             'note' => 'nullable',
+            'rate_limit_per_minute' => 'nullable|integer|min:0|max:1000000',
             'allow_web' => 'boolean',
             'allow_mobile' => 'boolean',
             'allow_flutter' => 'boolean',
@@ -203,6 +204,7 @@ class ApiKeyController extends Controller
 
         // Handle boolean fields
         $data['is_active'] = $request->has('is_active');
+        $data['rate_limit_per_minute'] = $request->filled('rate_limit_per_minute') ? (int) $request->input('rate_limit_per_minute') : null;
 
         $api_key->update($data);
         return redirect(route('api_key.index'))->with('success', 'ApiKey Berhasil Terupdate');
