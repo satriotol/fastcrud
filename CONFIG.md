@@ -1,6 +1,6 @@
 # Config, Asset, dan Cache
 
-FastCrud menyediakan halaman admin untuk menyimpan nilai konfigurasi, upload gambar/file, dan membaca nilai melalui cache.
+FastCrud menyediakan halaman admin untuk menyimpan nilai konfigurasi, upload gambar/file, menyimpan nilai rahasia secara terenkripsi, dan membaca nilai melalui cache.
 
 ## 1. Jalankan migration
 
@@ -10,6 +10,8 @@ php artisan storage:link
 ```
 
 `storage:link` diperlukan jika memakai disk `public` agar file dapat diakses dari browser.
+
+Migration `add_is_encrypted_to_configs_table` menambahkan kolom `is_encrypted` untuk fitur enkripsi.
 
 ## 2. Atur disk upload
 
@@ -37,6 +39,13 @@ Default URL:
 
 Jika `fastcrud.route_prefix` diubah, gunakan prefix tersebut.
 
+Halaman daftar menampilkan 15 config per halaman, lengkap dengan:
+
+- ringkasan: total, jumlah terenkripsi, config tanpa key, dan jumlah yang diubah 7 hari terakhir
+- filter: kata kunci, tipe, enkripsi, ada/tidaknya key, dan urutan
+- preview value per tipe
+- modal detail berisi cara pakai yang bisa langsung disalin
+
 Hak akses yang diperlukan:
 
 - `config-index`: melihat config
@@ -48,117 +57,120 @@ Hak akses yang diperlukan:
 
 Isi form:
 
-- **Key**: nama unik untuk dipanggil program, contoh `app.name`
-- **Deskripsi**: label admin
-- **Type**: `string`, `int`, `boolean`, `url`, atau `text`
+- **Deskripsi**: label untuk admin, contoh `Nama Aplikasi`
+- **Key**: nama unik yang dipanggil dari program, contoh `app.name`
+- **Tipe**: `string`, `int`, `boolean`, `url`, `text`, `image`, atau `file`
 - **Value**: nilai konfigurasi
+- **Enkripsi nilai**: opsional, untuk data rahasia
 
-Contoh:
+### Mode key: otomatis atau manual
 
-```text
-Key: app.name
-Type: string
-Value: Toko Saya
+- **Generate otomatis** (default saat membuat): key dibuat dari deskripsi dan dijamin unik. Contoh: `Logo Aplikasi` menjadi `logo_aplikasi`. Jika key itu sudah dipakai, hasilnya `logo_aplikasi_2`, dan seterusnya. Tombol **Generate** membuat ulang key.
+- **Atur manual**: tulis key sendiri. Formatnya huruf kecil, angka, dan pemisah `.` `_` `-`, tanpa spasi. Contoh: `app.name`, `mail_from_address`.
+
+Dari kode, key unik juga bisa dibuat dengan:
+
+```php
+Config::generateKey('Logo Aplikasi'); // logo_aplikasi
 ```
 
-`Key` opsional. Config tanpa key tetap tersimpan, tetapi tidak tersedia melalui helper cache `Config::remember()`.
+> Mengubah key config yang sudah dipakai di kode akan membuat kode itu mendapat nilai default. Form edit menampilkan peringatan jika key berubah.
 
 ## 5. Upload gambar
 
-Pilih type `image`, lalu pilih file gambar. File disimpan sebagai path di `config_value`, bukan sebagai binary di database.
-
-Contoh:
+Pilih tipe `image`, lalu pilih file gambar. File disimpan sebagai path di `config_value`, bukan sebagai binary di database.
 
 ```text
 Key: app.logo
-Type: image
+Tipe: image
 File: logo.png
 ```
 
-Ambil URL gambar di Blade:
+`getValue()` mengembalikan URL file sesuai disk yang dipakai:
 
 ```blade
-<img src="{{ \Satriotol\Fastcrud\Models\Config::remember('app.logo') }}" alt="Logo">
-```
-
-Cara di atas mengembalikan path tersimpan. Untuk URL disk yang benar, ambil model config:
-
-```php
-$logo = \Satriotol\Fastcrud\Models\Config::where('config_key', 'app.logo')->first();
-$logoUrl = $logo?->asset_url;
-```
-
-Lalu di Blade:
-
-```blade
-<img src="{{ $logoUrl }}" alt="Logo">
+<img src="{{ \Satriotol\Fastcrud\Models\Config::getValue('app.logo') }}" alt="Logo">
 ```
 
 ## 6. Upload file umum
 
-Pilih type `file` untuk PDF, dokumen, atau file lain.
-
-```text
-Key: company.document
-Type: file
-File: company-profile.pdf
-```
-
-Ambil URL file:
+Pilih tipe `file` untuk PDF, dokumen, atau file lain.
 
 ```php
-$file = \Satriotol\Fastcrud\Models\Config::where('config_key', 'company.document')->first();
-$url = $file?->asset_url;
+$url = \Satriotol\Fastcrud\Models\Config::getValue('company.document');
 ```
 
-## 7. Baca config melalui cache
-
-Gunakan `Config::remember()` dengan nilai `config_key`:
+## 7. Baca dan simpan config dari kode
 
 ```php
 use Satriotol\Fastcrud\Models\Config;
 
-$appName = Config::remember('app.name', 'Nama Default');
-```
+// Baca dari cache. Nilai terenkripsi otomatis didekripsi.
+$appName = Config::getValue('app.name', 'Nama Default');
 
-Jika key belum ada, method mengembalikan nilai default.
+// Simpan atau update. Jika key belum ada, config dibuat dengan tipe string.
+Config::setValue('app.name', 'Toko Saya');
+
+// Simpan terenkripsi
+Config::setValue('mail.password', $password, encrypt: true);
+
+// Sekaligus mengatur atribut lain
+Config::setValue('items.per_page', 25, attributes: ['type' => 'int', 'description' => 'Item per halaman']);
+```
 
 Contoh di Blade:
 
 ```blade
-{{ \Satriotol\Fastcrud\Models\Config::remember('app.name', 'Nama Default') }}
+{{ \Satriotol\Fastcrud\Models\Config::getValue('app.name', 'Nama Default') }}
 ```
 
-Cache memakai `rememberForever`, sehingga nilai tetap tersimpan sampai cache config dibersihkan.
+Aturan nilai kembalian `getValue()`:
 
-## 8. Bersihkan cache
+| Kondisi | Hasil |
+| --- | --- |
+| Key tidak ada | nilai default |
+| Tipe `image` / `file` | URL file |
+| Terenkripsi | nilai asli (hasil dekripsi) |
+| Gagal didekripsi (misalnya `APP_KEY` berubah) | nilai default |
+| Lainnya | string tersimpan (`boolean` berupa `"true"` / `"false"`) |
 
-Dari halaman `/admin/config`, klik tombol **Clear Cache**.
+`Config::remember()` masih tersedia sebagai alias dari `getValue()`.
 
-Atau panggil dari kode:
+## 8. Enkripsi nilai rahasia
+
+Aktifkan **Enkripsi nilai** untuk password SMTP, token API, atau secret lain.
+
+- Nilai disimpan dengan `Crypt::encryptString()` memakai `APP_KEY`.
+- Di halaman daftar, nilai ditampilkan sebagai `••••••••` dan tidak ikut dalam pencarian.
+- Form edit tidak menampilkan nilai lama. Kosongkan field value untuk mempertahankannya.
+- Endpoint `getConfig/{uuid}` mengembalikan 404 untuk config terenkripsi.
+- Tipe `image` dan `file` tidak dapat dienkripsi.
+
+> Jika `APP_KEY` diganti, nilai terenkripsi lama tidak bisa dibaca lagi. Isi ulang nilai lewat form edit.
+
+## 9. Cache
+
+Semua config yang punya key di-cache dalam satu entri (`fastcrud.config.all`). Cache otomatis dibersihkan setiap kali config disimpan atau dihapus, termasuk lewat `setValue()` dan Eloquent.
+
+Membersihkan cache secara manual dari halaman `/admin/config`: klik **Clear Cache**. Dari kode:
 
 ```php
-use Satriotol\Fastcrud\Models\Config;
-
 Config::flushCache();
 ```
 
-Cache otomatis dibersihkan setelah config dibuat, diubah, atau dihapus.
+## 10. Endpoint akses berdasarkan UUID
 
-## 9. Endpoint akses asset berdasarkan UUID
-
-Setiap config memiliki UUID. Endpoint berikut dapat dipakai untuk membaca nilai atau mengarahkan ke URL asset:
+Setiap config memiliki UUID. Endpoint berikut membaca nilai atau mengarahkan ke URL/asset:
 
 ```text
 /admin/getConfig/{uuid}
 ```
 
-Route prefix mengikuti `fastcrud.route_prefix`.
+Route prefix mengikuti `fastcrud.route_prefix`. Config terenkripsi tidak bisa diakses lewat endpoint ini.
 
 ## Catatan
 
-- `config_key` harus unik.
+- `config_key` harus unik. Config tanpa key (data lama) tetap tersimpan, tetapi tidak bisa dibaca via `getValue()`. Buka edit untuk menambahkan key.
 - Upload maksimal 10 MB.
-- Type `image` menerima file gambar.
-- Type `file` menerima file umum.
-- Jangan menyimpan secret sensitif melalui form config tanpa membatasi hak akses admin.
+- Tipe `image` menerima file gambar.
+- Tipe `file` menerima file umum.
