@@ -14,8 +14,7 @@ class {{modelName}}Repository
     public function getAll(array $params = [], $request = null)
     {
         $query = {{modelName}}::query();
-        if ($request) {
-            
+        if ($request) {//FILTER_LOGIC
         }
 
        if (!empty($params['filters'])) {

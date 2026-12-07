@@ -81,11 +81,25 @@ trait CrudFunction
     {
         $uploadLogic = '';
         $deleteLogic = '';
+        $filterLogic = '';
         $validations = [];
         $messages = []; // Tambahkan array untuk menampung pesan error
 
         foreach ($data['columns'] as $d) {
             $validationRule = $d['nullable'] == 0 ? 'required' : 'nullable';
+
+            // Filter pencarian dari $request: teks pakai LIKE, angka/boolean persis, tanggal whereDate.
+            if (!$d['is_file']) {
+                $col = $d['column_name'];
+                $filterWhere = match ($d['type']) {
+                    'unsignedBigInteger', 'integer', 'boolean' => "\$query->where('{$col}', \$request->input('{$col}'));",
+                    'date' => "\$query->whereDate('{$col}', \$request->input('{$col}'));",
+                    default => "\$query->where('{$col}', 'like', '%' . \$request->input('{$col}') . '%');",
+                };
+                $filterLogic .= "\n            if (\$request->filled('{$col}')) {";
+                $filterLogic .= "\n                {$filterWhere}";
+                $filterLogic .= "\n            }";
+            }
 
             if ($d['is_file']) {
                 if ($d['is_minio']) {
@@ -143,6 +157,7 @@ trait CrudFunction
                 '{{modelNameSingular}}',
                 '{{validations}}',
                 '{{messages}}', // Sisipkan variabel messages
+                '//FILTER_LOGIC',
                 '//UPLOAD_LOGIC',
                 '//DELETE_LOGIC'
             ],
@@ -151,6 +166,7 @@ trait CrudFunction
                 $data['singular'],
                 $validations,
                 $messages,      // Data array string yang sudah digabung
+                $filterLogic,
                 $uploadLogic,
                 $deleteLogic
             ],
