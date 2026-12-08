@@ -10,13 +10,35 @@ use Illuminate\Support\Str;
 
 trait CrudFunction
 {
+    /**
+     * Relasi sebuah kolom foreign key, dari model & kolom label yang dipilih di form generator.
+     * null bila kolom bukan unsignedBigInteger atau model relasinya tidak dipilih.
+     */
+    protected function resolveRelation(array $column): ?array
+    {
+        if ($column['type'] !== 'unsignedBigInteger' || empty($column['relation_model'])) {
+            return null;
+        }
+
+        return [
+            'class' => '\\App\\Models\\' . $column['relation_model'],
+            'label' => empty($column['relation_label']) ? 'id' : $column['relation_label'],
+            'var' => Str::camel($column['column_name']) . 'Options',
+        ];
+    }
+
     protected function generateController($data)
     {
         $validations = [];
         $uploads = [];
         $booleans = []; // Array for boolean handling
+        $relationOptions = [];
 
         foreach ($data['columns'] as $d) {
+            if ($relation = $this->resolveRelation($d)) {
+                $relationOptions[] = "'{$relation['var']}' => {$relation['class']}::pluck('{$relation['label']}', 'id'),";
+            }
+
             // Set validation rule based on nullable
             $validationRule = $d['nullable'] == 0 ? 'required' : 'nullable';
 
@@ -60,7 +82,8 @@ trait CrudFunction
                 '{{validations}}',
                 '//is_file',
                 '//boolean',
-                '{{indonesian_name}}'
+                '{{indonesian_name}}',
+                '//RELATION_OPTIONS',
             ],
             [
                 $data['model'],
@@ -69,7 +92,8 @@ trait CrudFunction
                 $validations,
                 $uploads,
                 $booleans,
-                $data['indonesian_name']
+                $data['indonesian_name'],
+                implode("\n" . str_repeat(' ', 12), $relationOptions),
             ],
             file_get_contents(base_path("vendor/satriotol/fastcrud/src/stubs/Controller.stub"))
         );
@@ -239,7 +263,12 @@ trait CrudFunction
                         break;
 
                     case 'unsignedBigInteger':
-                        $inputField = "{{ html()->select('$columnName', [], old('$columnName'))->class('form-select select2')->placeholder('Pilih $columnLabel') }}";
+                        $relation = $this->resolveRelation($d);
+                        $options = $relation ? '$' . $relation['var'] : '[]';
+                        $inputField = "{{ html()->select('$columnName', $options, old('$columnName'))->class('form-select select2')->placeholder('Pilih $columnLabel') }}";
+                        if (!$relation) {
+                            $inputField = "{{-- TODO: isi opsi $columnName --}}\n                    " . $inputField;
+                        }
                         break;
 
                     case 'boolean':
@@ -381,11 +410,15 @@ trait CrudFunction
                 HTML;
             }
             if ($d['type'] == 'unsignedBigInteger') {
+                $relation = $this->resolveRelation($d);
+                $options = $relation ? '$' . $relation['var'] : '[]';
+                $todo = $relation ? '' : "{{-- TODO: isi opsi {$d['column_name']} --}}";
                 $input = <<<HTML
                     <div class="row mb-3">
                     <label class="col-sm-2 col-form-label" for="{$d['column_name']}">{$d['column_name_view']}</label>
                         <div class="col-sm-10">
-                            {{html()->select('{$d['column_name']}', '', isset(\${$data['singular']}) ? \${$data['singular']}->{$d['column_name']} : @old('{$d['column_name']}'))->class('form-control select2')->placeholder('Masukkan {$d['column_name_view']}')->required({$required})}}
+                            {$todo}
+                            {{html()->select('{$d['column_name']}', {$options}, isset(\${$data['singular']}) ? \${$data['singular']}->{$d['column_name']} : @old('{$d['column_name']}'))->class('form-control select2')->placeholder('Masukkan {$d['column_name_view']}')->required({$required})}}
                             @error('{$d['column_name']}')
                                 <small class="text-danger">{{ \$message }}</small>
                             @enderror
@@ -523,12 +556,14 @@ trait CrudFunction
             ],
             file_get_contents(base_path("vendor/satriotol/fastcrud/src/stubs/Migration.stub"))
         );
-        $getDate = Date::now()->format('Y_m_d_His');
+        $now = Date::now();
+        $getDate = $now->format('Y_m_d_His');
         file_put_contents(database_path("/migrations/{$getDate}_create_{$data['plural']}_table.php"), $migrationTemplate);
 
-        $this->createPermissionMigration($data);
+        // +1 detik: dengan timestamp yang sama, file permission jalan lebih dulu (urut abjad).
+        $this->createPermissionMigration($data, $now->copy()->addSecond());
     }
-    protected function createPermissionMigration($data)
+    protected function createPermissionMigration($data, $timestamp = null)
     {
         $suffixes = [
             '-index',
@@ -550,7 +585,7 @@ trait CrudFunction
             file_get_contents(base_path("vendor/satriotol/fastcrud/src/stubs/PermissionMigration.stub"))
         );
 
-        $getDate = Date::now()->format('Y_m_d_His');
+        $getDate = ($timestamp ?? Date::now())->format('Y_m_d_His');
         file_put_contents(database_path("/migrations/{$getDate}_create_{$data['plural']}_permission.php"), $migrationTemplate);
     }
     protected function generateModel($data)

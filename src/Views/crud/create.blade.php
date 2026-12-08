@@ -145,7 +145,10 @@
                                             </div>
                                             <div class="mb-3 col-md-2">
                                                 <label class="form-label" for="form-repeater-1-3">Tipe</label>
-                                                {{ html()->select('type', [$type])->class('form-select')->placeholder('Pilih Tipe Kolom')->required(true) }}
+                                                {{ html()->select('type', [$type])->class('form-select js-col-type')->placeholder('Pilih Tipe Kolom')->required(true) }}
+                                                {{-- Hanya untuk unsignedBigInteger: sumber opsi dropdown di CRUD hasil generate --}}
+                                                {{ html()->select('relation_model', array_combine(array_keys($models), array_keys($models)))->class('form-select mt-2 js-rel-model')->placeholder('Model Relasi (opsional)')->style('display:none') }}
+                                                {{ html()->select('relation_label', [])->class('form-select mt-2 js-rel-label')->placeholder('Kolom Label')->style('display:none') }}
                                             </div>
                                             <div class="mb-3 col-md-2">
                                                 <label class="form-label" for="form-repeater-1-3">Is File</label>
@@ -233,8 +236,70 @@
                 if (previewColumns) previewColumns.textContent = items.length;
             }
 
+            // Model relasi -> daftar kolom tabelnya
+            var relationModels = @json($models);
+            var labelCandidates = ['nama', 'name', 'judul', 'title'];
+
+            function fillLabelOptions(labelSelect, modelName) {
+                var columns = relationModels[modelName] || [];
+                var current = labelSelect.value;
+                // Sisakan opsi placeholder (opsi pertama, value kosong)
+                while (labelSelect.options.length > 1) labelSelect.remove(1);
+                columns.forEach(function(column) {
+                    labelSelect.add(new Option(column, column));
+                });
+                if (columns.indexOf(current) !== -1) {
+                    labelSelect.value = current;
+                    return;
+                }
+                var guess = labelCandidates.filter(function(c) {
+                    return columns.indexOf(c) !== -1;
+                })[0];
+                labelSelect.value = guess || '';
+            }
+
+            function syncRelationRow(row) {
+                var typeSelect = qs('.js-col-type', row);
+                var modelSelect = qs('.js-rel-model', row);
+                var labelSelect = qs('.js-rel-label', row);
+                if (!typeSelect || !modelSelect || !labelSelect) return;
+
+                var isRelationType = typeSelect.value === 'unsignedBigInteger';
+                if (!isRelationType) modelSelect.value = '';
+                modelSelect.style.display = isRelationType ? '' : 'none';
+
+                var hasModel = isRelationType && modelSelect.value !== '';
+                if (hasModel) {
+                    if (labelSelect.dataset.model !== modelSelect.value) {
+                        fillLabelOptions(labelSelect, modelSelect.value);
+                        labelSelect.dataset.model = modelSelect.value;
+                    }
+                } else {
+                    labelSelect.value = '';
+                    delete labelSelect.dataset.model;
+                }
+                labelSelect.style.display = hasModel ? '' : 'none';
+                labelSelect.required = hasModel;
+            }
+
+            function syncAllRelationRows() {
+                qsa('[data-repeater-list] > [data-repeater-item]').forEach(syncRelationRow);
+            }
+
             // Initial update
             document.addEventListener('DOMContentLoaded', function() {
+                var repeaterList = qs('[data-repeater-list]');
+                if (repeaterList) {
+                    // Delegasi: baris baru dari repeater ikut tertangani
+                    repeaterList.addEventListener('change', function(e) {
+                        var row = e.target.closest('[data-repeater-item]');
+                        if (row && (e.target.matches('.js-col-type') || e.target.matches('.js-rel-model'))) {
+                            syncRelationRow(row);
+                        }
+                    });
+                }
+                syncAllRelationRows();
+
                 // Listen for native input changes
                 if (modelInput) modelInput.addEventListener('input', updatePreview);
                 if (tableInput) tableInput.addEventListener('input', updatePreview);
@@ -244,6 +309,7 @@
                 if (list && window.MutationObserver) {
                     var mo = new MutationObserver(function() {
                         updatePreview();
+                        syncAllRelationRows();
                     });
                     mo.observe(list, {
                         childList: true,

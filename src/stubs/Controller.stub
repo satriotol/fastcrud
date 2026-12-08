@@ -24,6 +24,16 @@ class {{modelName}}Controller extends Controller
         $this->middleware('permission:{{modelNameSingular}}-delete', ['only' => ['destroy']]);
     }
 
+    /**
+     * Opsi dropdown untuk kolom relasi, dikirim ke view index dan form.
+     */
+    protected function relationOptions(): array
+    {
+        return [
+            //RELATION_OPTIONS
+        ];
+    }
+
     public function index(Request $request)
     {
         ${{modelNamePlural}} = $this->{{modelNameSingular}}Repository->getAll(
@@ -31,12 +41,12 @@ class {{modelName}}Controller extends Controller
             ], $request
         )->orderBy('id','desc')->paginate();
         $request->flash();
-        return view('backend.{{modelNameSingular}}.index', compact('{{modelNamePlural}}'));
+        return view('backend.{{modelNameSingular}}.index', compact('{{modelNamePlural}}'))->with($this->relationOptions());
     }
 
     public function create()
     {
-        return view('backend.{{modelNameSingular}}.create');
+        return view('backend.{{modelNameSingular}}.create')->with($this->relationOptions());
     }
 
     public function store(Request $request)
@@ -63,13 +73,13 @@ class {{modelName}}Controller extends Controller
     public function show($uuid)
     {
         ${{modelNameSingular}} = $this->{{modelNameSingular}}Repository->findByUuid($uuid);
-        return view('backend.{{modelNameSingular}}.create', compact('{{modelNameSingular}}'));
+        return view('backend.{{modelNameSingular}}.create', compact('{{modelNameSingular}}'))->with($this->relationOptions());
     }
 
     public function edit($uuid)
     {
         ${{modelNameSingular}} = $this->{{modelNameSingular}}Repository->findByUuid($uuid);
-        return view('backend.{{modelNameSingular}}.create', compact('{{modelNameSingular}}'));
+        return view('backend.{{modelNameSingular}}.create', compact('{{modelNameSingular}}'))->with($this->relationOptions());
     }
 
     public function update(Request $request, $uuid)

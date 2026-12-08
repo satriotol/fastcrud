@@ -4,8 +4,11 @@ namespace Satriotol\Fastcrud\Controllers;
 
 use App\Http\Controllers\Controller;
 use Satriotol\Fastcrud\Traits\CrudFunction;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class CrudController extends Controller
 {
@@ -45,7 +48,42 @@ class CrudController extends Controller
             'date' => 'date'
         ];
 
-        return view('fastcrud::crud.create', compact('type'));
+        $models = $this->availableModels();
+
+        return view('fastcrud::crud.create', compact('type', 'models'));
+    }
+
+    /**
+     * Model di app/Models beserta kolom tabelnya, untuk pilihan relasi & kolom label.
+     * Model yang tabelnya belum ada atau tidak bisa di-instantiate dilewati.
+     *
+     * @return array<string, string[]>
+     */
+    protected function availableModels(): array
+    {
+        $models = [];
+
+        foreach (glob(app_path('Models/*.php')) ?: [] as $file) {
+            $name = basename($file, '.php');
+            $class = 'App\\Models\\' . $name;
+
+            try {
+                if (!is_subclass_of($class, Model::class)) {
+                    continue;
+                }
+                $columns = Schema::getColumnListing((new $class)->getTable());
+            } catch (\Throwable $e) {
+                continue;
+            }
+
+            if ($columns) {
+                $models[$name] = array_values($columns);
+            }
+        }
+
+        ksort($models);
+
+        return $models;
     }
 
     /**
@@ -65,6 +103,8 @@ class CrudController extends Controller
             'columns.*.nullable' => ['required', 'boolean'],
             'columns.*.is_file' => ['required', 'boolean'],
             'columns.*.is_minio' => ['required', 'boolean'],
+            'columns.*.relation_model' => ['nullable', 'string'],
+            'columns.*.relation_label' => ['nullable', 'string'],
             'sidebarLogo' => ['required', 'string', 'max:64'],
             'soft_delete' => ['nullable', 'boolean'],
         ], [
@@ -89,6 +129,30 @@ class CrudController extends Controller
             'soft_delete.boolean' => 'Nilai soft delete harus berupa true/false.',
 
         ]);
+
+        // Model & label relasi ditulis langsung ke kode hasil generate,
+        // jadi hanya nilai dari daftar model/kolom yang benar-benar ada yang diterima.
+        $models = $this->availableModels();
+        foreach ($data['columns'] as $i => $column) {
+            $model = $column['relation_model'] ?? null;
+            $label = $column['relation_label'] ?? null;
+
+            if ($column['type'] !== 'unsignedBigInteger' || !$model) {
+                $data['columns'][$i]['relation_model'] = null;
+                $data['columns'][$i]['relation_label'] = null;
+                continue;
+            }
+            if (!isset($models[$model])) {
+                throw ValidationException::withMessages([
+                    "columns.$i.relation_model" => "Model relasi untuk kolom {$column['column_name']} tidak ditemukan.",
+                ]);
+            }
+            if (!$label || !in_array($label, $models[$model], true)) {
+                throw ValidationException::withMessages([
+                    "columns.$i.relation_label" => "Kolom label untuk kolom {$column['column_name']} wajib dipilih dari kolom milik model $model.",
+                ]);
+            }
+        }
 
         $data['plural'] = Str::plural($data['singular']);
         $data['soft_delete'] = $request->boolean('soft_delete');
